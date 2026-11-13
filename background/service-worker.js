@@ -171,6 +171,9 @@ async function handleMessage(message, sender) {
 
     case 'OPEN_SIDEPANEL': {
       const tabId = sender.tab?.id || payload?.tabId;
+      // sidePanel.open 必须在用户手势内调用：放在任何 await 之前，否则会被拒绝
+      const opening = tabId ? chrome.sidePanel.open({ tabId }) : Promise.resolve();
+      opening.catch(() => {});
       if (payload?.cid != null) await persistCid(payload.cid);
       else if (tabId) {
         const fromContent = await askTabForCid(tabId);
@@ -185,9 +188,7 @@ async function handleMessage(message, sender) {
           }
         }
       }
-      if (tabId) {
-        await chrome.sidePanel.open({ tabId });
-      }
+      await opening;
       return { opened: true };
     }
 

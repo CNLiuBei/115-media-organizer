@@ -1,5 +1,5 @@
 {
-  "version": "0.0.61",
+  "version": "0.0.62",
   "url": "https://github.com/CNLiuBei/115-media-organizer/releases",
-  "notes": "性能优化：展开/折叠剧集组改为直接切换 DOM class，不再整表重渲染，大列表点击折叠箭头即时响应。"
+  "notes": "安全修复：整理固定使用扫描时的目录；清理时音乐文件夹不再被误删、中途停止不再删除；手动修改的文件名/路径不再被覆盖；一键更新先下载完再写入。"
 }

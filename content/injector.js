@@ -236,19 +236,8 @@
     syncCid(true);
   }
 
-  // 115 uses History API with ?cid=..., not only hashchange
-  const wrapHistory = (method) => {
-    const original = history[method];
-    if (typeof original !== 'function') return;
-    history[method] = function (...args) {
-      const ret = original.apply(this, args);
-      queueMicrotask(onUrlMaybeChanged);
-      return ret;
-    };
-  };
-  wrapHistory('pushState');
-  wrapHistory('replaceState');
-
+  // content script 跑在隔离环境，改写 history.pushState 拦不到页面自己的调用；
+  // History API 导航由下方轮询里的 onUrlMaybeChanged 兜住
   window.addEventListener('hashchange', () => {
     if (!isAlive()) {
       teardown();

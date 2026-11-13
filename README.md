@@ -9,7 +9,7 @@ Chrome / Edge Manifest V3 浏览器扩展：在已登录的 [115 网盘](https:/
 - 可配置路径与文件名模板；预设「视频库（地区分类）」/ 标准 / Jellyfin 等
 - 整理：**批量**建目录 / 重命名 / 移动（同目标一次 `files/move`，接近官网多选）
 - **TMDB 片名校准**：同一剧集只查一次；API 不可用时自动走网页搜索
-- 整理后可**自动清理无视频文件夹**（进回收站）
+- 整理后可**自动清理**扫描目录里的广告与无视频/音频文件夹（进回收站）
 - 字幕 / NFO 可跟随同名视频一起整理
 - 侧边栏预览表：勾选、改名、改路径后再执行；支持视图筛选（全部 / 待整理 / 已在位 / 低置信 / 冲突）、重复集与缺集提示、目标路径冲突检测
 - 整理失败或中途停止后可一键「重试失败」；「复制整理清单」可将目标文件路径导出到剪贴板
@@ -17,7 +17,7 @@ Chrome / Edge Manifest V3 浏览器扩展：在已登录的 [115 网盘](https:/
 
 ## 安装
 
-1. 打开 Chrome / Edge，进入 `chrome://extensions`（或 `edge://extensions`）
+1. 打开 Chrome / Edge（116 及以上），进入 `chrome://extensions`（或 `edge://extensions`）
 2. 开启「开发者模式」
 3. 点击「加载已解压的扩展程序」，选择本项目目录（含 `manifest.json` 的文件夹）
 4. 固定扩展图标；点击图标即可打开侧边栏
@@ -46,7 +46,7 @@ Chrome / Edge Manifest V3 浏览器扩展：在已登录的 [115 网盘](https:/
 | 豆瓣补充 | 可选；TMDB 无中文名时用豆瓣补中文 |
 | 最小体积 | 默认 50MB，降低样本片误伤 |
 | 扫描/校准间隔 | 默认约 200ms；整理为批量请求，批次间隔很短 |
-| 清理无视频夹 | 移动整理后删除扫描目录下已无视频的残留文件夹 |
+| 清理无视频夹 | 移动整理成功后自动扫描整个扫描目录，删除广告/垃圾文件和没有视频、音频的文件夹（与手动「清理空夹」规则相同；只放文档、照片的文件夹也会删） |
 | 目录结构 | **Emby 标准** / Emby (English) / 视频库（按地区） / 视频库（大陆→电视剧） / 无类型根目录 / 仅按片名 / 自定义；剧集支持 `{region}` |
 | 整理到 | 扫描目录下，或指定网盘目录（侧边栏浏览选择） |
 | 根路径前缀 | 可选，加在布局路径前，如 `媒体库` |
@@ -76,7 +76,7 @@ Chrome / Edge Manifest V3 浏览器扩展：在已登录的 [115 网盘](https:/
 manifest.json
 background/service-worker.js
 content/          # injector.js / injector.css（115 页面入口）
-sidepanel/        # index.html / app.js / style.css
+sidepanel/        # index.html / app.js / updater.js / style.css
 options/          # 设置页
 lib/              # api115 / parser / region / filter / rename / organizer / metadata
 icons/
@@ -88,7 +88,9 @@ tools/            # 仅开发用：node 自测脚本
 - 需已登录 115 网页版；未登录时扫描会失败
 - 批量操作过快可能触发安全验证：调大请求间隔，在网盘页完成验证后重试
 - 豆瓣接口非官方，可能不稳定；可仅用本地解析或 TMDB
-- 清理仅删除「整棵子树无视频」的文件夹，且不会删扫描根目录；`cid=0` 时跳过
+- 清理仅删除「整棵子树无视频/音频」的文件夹，且不会删扫描根目录；`cid=0` 时跳过；扫描中途停止或超出深度的目录一律不删
+- 预览表里手动改过的文件名/路径，在改片名、换布局、重新校准时会保留；清空输入框即恢复自动命名
+- 整理始终作用于扫描时的目录：扫描后在 115 页面切换目录不会影响本次整理
 
 ## 开发
 
@@ -97,4 +99,5 @@ tools/            # 仅开发用：node 自测脚本
 ```bash
 node tools/parser-selftest.js      # 文件名解析回归
 node tools/folder-meta-selftest.js # 目录年/TMDB/已在位检测
+node tools/organize-selftest.js    # 整理/清理/接口层回归（假 api）
 ```

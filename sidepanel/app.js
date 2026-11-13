@@ -1,4 +1,4 @@
-import { DEFAULT_SETTINGS, FOLDER_LAYOUTS, STORAGE_KEYS, cmpVersion, resolveLayoutKey } from '../lib/types.js';
+import { DEFAULT_SETTINGS, FOLDER_LAYOUTS, STORAGE_KEYS, resolveLayoutKey } from '../lib/types.js';
 import {
   buildPreviewRows,
   summarizeRows,
@@ -8,6 +8,7 @@ import {
   findEpisodeGaps,
   findDestinationCollisions,
   sortRowsByEpisode,
+  companionNewName,
 } from '../lib/organizer.js';
 import { createApi115 } from '../lib/api115.js';
 import {
@@ -25,6 +26,7 @@ import { resolveOrganizeSettings } from '../lib/settings.js';
 import { resolveTargetRootCid, buildLayoutTreePreview } from '../lib/folderOptions.js';
 import { cleanFoldersWithoutVideo } from '../lib/cleanup.js';
 import { REGION_FOLDERS, detectRegion } from '../lib/region.js';
+import { createUpdater } from './updater.js';
 
 const $ = (id) => document.getElementById(id);
 
@@ -32,6 +34,8 @@ const state = {
   settings: { ...DEFAULT_SETTINGS },
   rows: [],
   rootCid: '0',
+  /** 当前预览表来自哪个目录的扫描；整理/自动清理只认它，不跟随 115 页面切换 */
+  scanCid: null,
   running: false,
   scanning: false,
   scanAbort: null,
@@ -196,7 +200,7 @@ function targetRootLabel() {
     const cid = $('targetCid')?.value.trim() || '0';
     return formatTargetLabel(state.settings.targetCidName, cid);
   }
-  const cid = $('cidInput')?.value.trim() || state.rootCid || '0';
+  const cid = (state.rows.length && state.scanCid) || $('cidInput')?.value.trim() || state.rootCid || '0';
   if (isDriveRootCid(cid)) return '根目录';
   return cidDisplayName(cid) || '扫描目录';
 }
@@ -440,33 +444,28 @@ function syncResultsLayout() {
   renderCidName();
 }
 
+/** 重算计划名/路径；表格里手动改过的文件名、路径（manualName / manualPath）保持不动。 */
 function rebuildPlans() {
   const settings = currentOrganizeSettings();
   for (const row of state.rows) {
     if (row.companionOf) continue;
     const plan = buildRenamePlan(row.parsed, settings);
-    row.newName = plan.newName;
-    row.pathSegments = plan.pathSegments;
-    row.pathDisplay = plan.pathDisplay;
+    if (!row.manualName) row.newName = plan.newName;
+    if (!row.manualPath) {
+      row.pathSegments = plan.pathSegments;
+      row.pathDisplay = plan.pathDisplay;
+    }
     row.kind = plan.kind;
   }
   const byId = new Map(state.rows.filter((r) => !r.companionOf).map((r) => [r.id, r]));
   for (const row of state.rows.filter((r) => r.companionOf)) {
     const parent = byId.get(row.companionOf);
     if (!parent) continue;
-    const ext = row.originalName.includes('.')
-      ? row.originalName.slice(row.originalName.lastIndexOf('.'))
-      : '';
-    const parentBase = parent.newName.includes('.')
-      ? parent.newName.slice(0, parent.newName.lastIndexOf('.'))
-      : parent.newName;
-    const stem = row.originalName.includes('.')
-      ? row.originalName.slice(0, row.originalName.lastIndexOf('.'))
-      : row.originalName;
-    const lang = stem.match(/\.(zh|zh-cn|zh-hans|zh-hant|chs|cht|en|eng|jp|jpn|sc|tc|und)$/i)?.[0] || '';
-    row.newName = `${parentBase}${lang}${ext}`;
-    row.pathSegments = [...parent.pathSegments];
-    row.pathDisplay = parent.pathDisplay;
+    if (!row.manualName) row.newName = companionNewName(parent.newName, row.originalName);
+    if (!row.manualPath) {
+      row.pathSegments = [...parent.pathSegments];
+      row.pathDisplay = parent.pathDisplay;
+    }
     row.kind = parent.kind;
   }
   refreshOrganizeStatus(state.rows, { sameRoot: targetRootMatchesScan() });
@@ -568,7 +567,7 @@ function requestDelay(fallback) {
 function targetRootMatchesScan() {
   if ($('targetMode')?.value !== 'cid') return true;
   const target = String($('targetCid')?.value.trim() || '0');
-  const scan = String($('cidInput')?.value.trim() || state.rootCid || '0');
+  const scan = String(state.scanCid || $('cidInput')?.value.trim() || state.rootCid || '0');
   return isCidValue(target) && target === scan;
 }
 
@@ -1084,7 +1083,7 @@ async function runCalibration(targetRows, { signal, quiet = false } = {}) {
 function emptyStateInner(title, hint) {
   return `<div class="empty-state">
     <strong>${escapeHtml(title)}</strong>
-    ${hint ? `<p>${hint}</p>` : ''}
+    ${hint ? `<p>${escapeHtml(hint)}</p>` : ''}
   </div>`;
 }
 
@@ -1483,8 +1482,16 @@ function syncRowFromDom(tr, rowById) {
   if (!row) return null;
   row.selected = tr.querySelector('[data-role="select"]').checked && !row.alreadyOrganized;
   const typedName = tr.querySelector('[data-role="newName"]').value.trim();
-  row.newName = typedName || row.originalName || row.newName;
+  if (!typedName) {
+    // 清空 = 放弃手动名，下次重算时恢复计划名
+    row.manualName = false;
+    row.newName = row.originalName || row.newName;
+  } else {
+    if (typedName !== row.newName) row.manualName = true;
+    row.newName = typedName;
+  }
   const path = tr.querySelector('[data-role="path"]').value.trim();
+  if (path !== row.pathDisplay) row.manualPath = true;
   row.pathDisplay = path;
   row.pathSegments = path ? path.split(/[\\/]+/).filter(Boolean) : [];
   return row;
@@ -1493,20 +1500,12 @@ function syncRowFromDom(tr, rowById) {
 /** Keep subtitle/nfo names & paths aligned with parent after manual edits. */
 function syncCompanionsForParent(parent) {
   if (!parent?.id) return;
-  const parentBase = parent.newName.includes('.')
-    ? parent.newName.slice(0, parent.newName.lastIndexOf('.'))
-    : parent.newName;
   for (const row of state.rows.filter((r) => r.companionOf === parent.id)) {
-    const ext = row.originalName.includes('.')
-      ? row.originalName.slice(row.originalName.lastIndexOf('.'))
-      : '';
-    const stem = row.originalName.includes('.')
-      ? row.originalName.slice(0, row.originalName.lastIndexOf('.'))
-      : row.originalName;
-    const lang = stem.match(/\.(zh|zh-cn|zh-hans|zh-hant|chs|cht|en|eng|jp|jpn|sc|tc|und)$/i)?.[0] || '';
-    row.newName = `${parentBase}${lang}${ext}`;
-    row.pathSegments = [...(parent.pathSegments || [])];
-    row.pathDisplay = parent.pathDisplay;
+    if (!row.manualName) row.newName = companionNewName(parent.newName, row.originalName);
+    if (!row.manualPath) {
+      row.pathSegments = [...(parent.pathSegments || [])];
+      row.pathDisplay = parent.pathDisplay;
+    }
     row.kind = parent.kind;
     row.selected = parent.selected;
   }
@@ -1702,6 +1701,7 @@ $('tbody').addEventListener('change', (e) => {
       const seasonSeg = (row.pathSegments || []).find((s) => /^Season\s+\d+$/i.test(s));
       row.pathSegments = seasonSeg ? [...base, seasonSeg] : [...base];
       row.pathDisplay = row.pathSegments.join('/');
+      row.manualPath = true;
       // companions share path
       for (const c of companions.get(row.id) || []) {
         c.pathSegments = [...row.pathSegments];
@@ -2291,6 +2291,7 @@ async function scan() {
   }
 
   state.rootCid = cid;
+  state.scanCid = cid;
   await send('SET_CID', { cid }).catch(() => {});
   const folderName = cidDisplayName(cid) || await fetchCidName(cid);
   await pushRecentCid(
@@ -2532,13 +2533,19 @@ async function runOrganize() {
 
   const org = readOrganizeFields();
   const moveFiles = org.moveFiles;
-  // Snapshot the scan root: cleanup after the run must use the same folder,
-  // not whatever the CID input happens to show later.
-  const scanCidSnapshot = String(state.rootCid || $('cidInput').value.trim() || '0');
+  // 预览行的相对路径都是相对“扫描时的目录”；之后 115 页面切走、CID 框被同步，都不能改变它
+  const scanCidSnapshot = String(state.scanCid || '');
+  if (!isCidValue(scanCidSnapshot) || isDriveRootCid(scanCidSnapshot)) {
+    log('已阻止整理：找不到本次预览对应的扫描目录，请重新扫描', 'error');
+    return;
+  }
   const targetRoot = resolveTargetRootCid(org.targetMode, scanCidSnapshot, org.targetCid);
+  const scanLabel = `${cidDisplayName(scanCidSnapshot) || '扫描目录'} (cid=${scanCidSnapshot})`;
   const targetLabel = org.targetMode === 'cid'
     ? formatTargetLabel(state.settings.targetCidName, org.targetCid)
-    : `扫描目录 (cid=${state.rootCid || '0'})`;
+    : scanLabel;
+  const inputCid = $('cidInput').value.trim();
+  const cidDrifted = inputCid && inputCid !== scanCidSnapshot;
 
   const doClean = moveFiles && $('cleanEmptyFolders').checked;
   const collisions = findDestinationCollisions(selected);
@@ -2551,9 +2558,10 @@ async function runOrganize() {
   }
   const okConfirm = confirm(
     `将对 ${selected.length} 个文件执行重命名${moveFiles ? '并移动' : ''}。\n` +
+    (cidDrifted ? `⚠ 目录框当前是 cid=${inputCid}，但预览来自 ${scanLabel} 的扫描，将按扫描目录执行。\n` : '') +
     (moveFiles ? `输出根目录：${targetLabel}\n` : '') +
     (collisions.length ? `⚠ 有 ${collisions.length} 组目标路径/文件名冲突，可能导致互相覆盖。\n` : '') +
-    (doClean ? '完成后将清理推广图/广告包等垃圾，并删除无有效视频文件夹（进回收站）。\n' : '') +
+    (doClean ? '完成后将自动清理扫描目录：删除广告/垃圾文件，以及没有视频和音频的文件夹（只放文档、照片的也会删，进回收站）。\n' : '') +
     '是否继续？',
   );
   if (!okConfirm) return;
@@ -2561,132 +2569,139 @@ async function runOrganize() {
   const abort = new AbortController();
   state.organizeAbort = abort;
   setOrganizeUi(true);
-  setProgress({ reset: true, pct: 0, text: `准备整理 ${selected.length} 个文件…` });
-
-  // Organize uses short pauses between batches only (not per file).
-  // Scan/TMDB still honor the higher requestDelayMs setting.
-  const delayMs = Math.min(requestDelay(80), 80);
-
-  api.clearFolderCache();
-  const uniquePaths = new Set(
-    selected.map((r) => (r.pathSegments || []).join('/')).filter(Boolean),
-  );
-  log(
-    `开始整理 → 根目录 cid=${targetRoot}${moveFiles ? `（${targetLabel}）` : '（仅重命名）'}` +
-    ` · ${selected.length} 文件 · ${uniquePaths.size || 1} 个目标目录（批量）`,
-  );
-
   let aborted = false;
-  const results = await executeOrganize(api, selected, {
-    rootCid: targetRoot,
-    moveFiles,
-    delayMs,
-    signal: abort.signal,
-    onProgress: (p) => {
-      if (p.phase === 'aborted') {
-        aborted = true;
-        setStatus(`整理已停止 · ${p.done || 0}/${p.total || selected.length}`);
-        setProgress({ text: `已停止 · ${p.done || 0}/${selected.length}` });
-      } else if (p.phase === 'mkdir') {
-        setStatus(`创建目录 ${p.groupIndex}/${p.groupCount}: ${p.path || '(根)'}`);
-        setProgress({
-          pct: fracPct(2, 10, (p.groupIndex || 0) / Math.max(1, p.groupCount || 1)),
-          text: `建目录 ${p.groupIndex}/${p.groupCount}${p.path ? ` · ${p.path}` : ''}`,
-        });
-      } else if (p.phase === 'rename') {
-        setStatus(`批量重命名 ${p.renameCount} 个…`);
-        setProgress({
-          pct: fracPct(10, 35, (p.renameCount || 0) / Math.max(1, selected.length)),
-          text: `重命名 ${p.renameCount} 个`,
-        });
-      } else if (p.phase === 'rename_fallback') {
-        log(`批量重命名失败，改为逐个: ${p.error}`, 'error');
-      } else if (p.phase === 'move') {
-        setStatus(`批量移动 ${p.moveCount} → ${p.path}`);
-        setProgress({
-          // Group-based estimate fills the bar during the long move stage
-          pct: fracPct(35, 60, (p.groupIndex || 0) / Math.max(1, p.groupCount || 1)),
-          text: `移动 ${p.groupIndex}/${p.groupCount} 组 · 本组 ${p.moveCount} 个`,
-        });
-        log(`移动 ${p.moveCount} 个文件 → ${p.path}`, 'ok');
-      } else if (p.phase === 'move_fallback') {
-        log(`批量移动失败，改为逐个: ${p.error}`, 'error');
-      } else if ((p.phase === 'done' && p.row) || p.phase === 'error') {
-        const done = p.done || 0;
-        setProgress({
-          pct: fracPct(35, 95, done / Math.max(1, selected.length)),
-          text: `${done} / ${selected.length}`,
-        });
-        if (p.phase === 'error') {
-          log(`${p.row?.originalName || '?'}: ${p.error}`, 'error');
-          if (/验证|captcha|安全/i.test(p.error || '')) {
-            log('可能触发了 115 安全验证，请在网盘页面完成验证后重试', 'error');
+  let okCount = 0;
+  let failCount = 0;
+  try {
+    setProgress({ reset: true, pct: 0, text: `准备整理 ${selected.length} 个文件…` });
+
+    // Organize uses short pauses between batches only (not per file).
+    // Scan/TMDB still honor the higher requestDelayMs setting.
+    const delayMs = Math.min(requestDelay(80), 80);
+
+    api.clearFolderCache();
+    const uniquePaths = new Set(
+      selected.map((r) => (r.pathSegments || []).join('/')).filter(Boolean),
+    );
+    log(
+      `开始整理 → 根目录 cid=${targetRoot}${moveFiles ? `（${targetLabel}）` : '（仅重命名）'}` +
+      ` · ${selected.length} 文件 · ${uniquePaths.size || 1} 个目标目录（批量）`,
+    );
+
+    const results = await executeOrganize(api, selected, {
+      rootCid: targetRoot,
+      moveFiles,
+      delayMs,
+      signal: abort.signal,
+      onProgress: (p) => {
+        if (p.phase === 'aborted') {
+          aborted = true;
+          setStatus(`整理已停止 · ${p.done || 0}/${p.total || selected.length}`);
+          setProgress({ text: `已停止 · ${p.done || 0}/${selected.length}` });
+        } else if (p.phase === 'mkdir') {
+          setStatus(`创建目录 ${p.groupIndex}/${p.groupCount}: ${p.path || '(根)'}`);
+          setProgress({
+            pct: fracPct(2, 10, (p.groupIndex || 0) / Math.max(1, p.groupCount || 1)),
+            text: `建目录 ${p.groupIndex}/${p.groupCount}${p.path ? ` · ${p.path}` : ''}`,
+          });
+        } else if (p.phase === 'rename') {
+          setStatus(`批量重命名 ${p.renameCount} 个…`);
+          setProgress({
+            pct: fracPct(10, 35, (p.renameCount || 0) / Math.max(1, selected.length)),
+            text: `重命名 ${p.renameCount} 个`,
+          });
+        } else if (p.phase === 'rename_fallback') {
+          log(`批量重命名失败，改为逐个: ${p.error}`, 'error');
+        } else if (p.phase === 'move') {
+          setStatus(`批量移动 ${p.moveCount} → ${p.path}`);
+          setProgress({
+            // Group-based estimate fills the bar during the long move stage
+            pct: fracPct(35, 60, (p.groupIndex || 0) / Math.max(1, p.groupCount || 1)),
+            text: `移动 ${p.groupIndex}/${p.groupCount} 组 · 本组 ${p.moveCount} 个`,
+          });
+          log(`移动 ${p.moveCount} 个文件 → ${p.path}`, 'ok');
+        } else if (p.phase === 'move_fallback') {
+          log(`批量移动失败，改为逐个: ${p.error}`, 'error');
+        } else if ((p.phase === 'done' && p.row) || p.phase === 'error') {
+          const done = p.done || 0;
+          setProgress({
+            pct: fracPct(35, 95, done / Math.max(1, selected.length)),
+            text: `${done} / ${selected.length}`,
+          });
+          if (p.phase === 'error') {
+            log(`${p.row?.originalName || '?'}: ${p.error}`, 'error');
+            if (/验证|captcha|安全/i.test(p.error || '')) {
+              log('可能触发了 115 安全验证，请在网盘页面完成验证后重试', 'error');
+            }
+          } else if (p.ok) {
+            log(
+              `${p.row.originalName} → ${fullPlanFilePath(p.row)}`,
+              'ok',
+            );
           }
-        } else if (p.ok) {
-          log(
-            `${p.row.originalName} → ${fullPlanFilePath(p.row)}`,
-            'ok',
-          );
+        } else if (p.phase === 'finished') {
+          setProgress({ pct: 100, text: `完成 · ${p.ok || 0} 成功 / ${p.failed || 0} 失败` });
         }
-      } else if (p.phase === 'finished') {
-        setProgress({ pct: 100, text: `完成 · ${p.ok || 0} 成功 / ${p.failed || 0} 失败` });
+      },
+    });
+
+    if (abort.signal.aborted) aborted = true;
+    okCount = results.filter((r) => r.ok).length;
+    failCount = results.filter((r) => !r.ok).length;
+    const okIds = new Set(results.filter((r) => r.ok).map((r) => r.id));
+    const failedIds = results.filter((r) => !r.ok).map((r) => r.id);
+    // Items never reported (stopped mid-way) also count as pending retry (incl. companions)
+    const failedSet = new Set(failedIds);
+    for (const row of selected) {
+      if (!okIds.has(row.id) && !failedSet.has(row.id)) {
+        failedIds.push(row.id);
       }
-    },
-  });
-
-  const okCount = results.filter((r) => r.ok).length;
-  const failCount = results.filter((r) => !r.ok).length;
-  const okIds = new Set(results.filter((r) => r.ok).map((r) => r.id));
-  const failedIds = results.filter((r) => !r.ok).map((r) => r.id);
-  // Items never reported (stopped mid-way) also count as pending retry (incl. companions)
-  const failedSet = new Set(failedIds);
-  for (const row of selected) {
-    if (!okIds.has(row.id) && !failedSet.has(row.id)) {
-      failedIds.push(row.id);
     }
-  }
-  state.lastFailedIds = failedIds;
-  log(
-    aborted
-      ? `整理已停止：成功 ${okCount}，失败/未完成 ${failedIds.length}`
-      : `整理结束：成功 ${okCount}，失败 ${failCount}`,
-    failedIds.length ? 'error' : 'ok',
-  );
-  if (failedIds.length) log(`可点「重试失败」再次勾选失败项`, 'info');
+    state.lastFailedIds = failedIds;
+    log(
+      aborted
+        ? `整理已停止：成功 ${okCount}，失败/未完成 ${failedIds.length}`
+        : `整理结束：成功 ${okCount}，失败 ${failCount}`,
+      failedIds.length ? 'error' : 'ok',
+    );
+    if (failedIds.length) log(`可点「重试失败」再次勾选失败项`, 'info');
 
-  // Mark succeeded rows as already organized / unselected.
-  // Companions must succeed on their own id — parent ok must not hide a failed subtitle.
-  for (const row of state.rows) {
-    if (!okIds.has(row.id)) continue;
-    row.alreadyOrganized = true;
-    row.selected = false;
-    // After move, treat current path as destination for status
-    if (row.pathDisplay) {
-      row.item = { ...row.item, _relPath: row.pathDisplay };
+    // Mark succeeded rows as already organized / unselected.
+    // Companions must succeed on their own id — parent ok must not hide a failed subtitle.
+    for (const row of state.rows) {
+      if (!okIds.has(row.id)) continue;
+      row.alreadyOrganized = true;
+      row.selected = false;
+      // 文件已改名/移到目标处：以计划路径和新文件名作为“现状”
+      if (row.pathDisplay) row.item = { ...row.item, _relPath: row.pathDisplay };
       row.originalName = row.newName || row.originalName;
     }
-  }
-  // Files now sit at the target, so compare against the planned path directly
-  refreshOrganizeStatus(state.rows, { sameRoot: true });
-  afterOrganizeSmartView();
+    // Files now sit at the target, so compare against the planned path directly
+    refreshOrganizeStatus(state.rows, { sameRoot: true });
+    afterOrganizeSmartView();
 
-  // Skip auto-clean when anything failed — leftover companions may still sit in source dirs
-  if (doClean && okCount > 0 && failCount === 0 && !aborted) {
-    // 115 listing can lag right after batch move — settle then clear path cache
-    api.clearFolderCache();
-    await sleep(600);
-    await runCleanup({
-      quietConfirm: true,
-      reason: '整理后自动清理',
-      scanCid: scanCidSnapshot,
-      targetRootCid: targetRoot,
-    });
-  } else if (doClean && failCount > 0) {
-    log('有失败项，已跳过自动清理（避免误删源目录残留字幕/文件）。可重试失败后再清，或手动点「清理空夹」。', 'info');
+    // Skip auto-clean when anything failed — leftover companions may still sit in source dirs
+    if (doClean && okCount > 0 && failCount === 0 && !aborted) {
+      // 115 listing can lag right after batch move — settle then clear path cache
+      api.clearFolderCache();
+      await sleep(600);
+      await runCleanup({
+        quietConfirm: true,
+        reason: '整理后自动清理',
+        scanCid: scanCidSnapshot,
+        targetRootCid: targetRoot,
+      });
+    } else if (doClean && failCount > 0) {
+      log('有失败项，已跳过自动清理（避免误删源目录残留字幕/文件）。可重试失败后再清，或手动点「清理空夹」。', 'info');
+    }
+  } catch (err) {
+    log(`整理异常中断：${err.message || err}`, 'error');
+    setProgress({ indeterminate: false, text: `整理异常：${err.message || err}` });
+    aborted = true;
+  } finally {
+    state.organizeAbort = null;
+    setOrganizeUi(false);
   }
-
-  state.organizeAbort = null;
-  setOrganizeUi(false);
   setStatus(
     aborted
       ? `整理已停止（成功 ${okCount}）`
@@ -2720,10 +2735,12 @@ async function runCleanup({
   }
 
   if (!quietConfirm) {
+    const name = cidDisplayName(scanCid);
     const ok = confirm(
-      `将扫描目录 cid=${scanCid} 下：\n` +
-      '· 删除广告包 / 推广图 / 预告 / ≤30MB 无正片信号的音视频等垃圾\n' +
-      '· 删除整棵子树没有有效视频的文件夹（进回收站）\n' +
+      `将清理「${name || '目录'}」(cid=${scanCid}) 下：\n` +
+      '· 删除广告包 / 推广图 / 预告 / ≤30MB 无正片信号的视频等垃圾\n' +
+      '· 删除整棵子树没有视频和音频的文件夹（进回收站）\n' +
+      '⚠ 只放文档、照片的子文件夹也会被删除，请确认这个目录只用来放影视。\n' +
       '不会删除扫描根目录本身。是否继续？',
     );
     if (!ok) return null;
@@ -2882,216 +2899,14 @@ window.addEventListener('focus', () => {
 // CID is pushed by the content script on navigation and by focus/visibility refresh;
 // no polling needed (the old 2s interval caused constant storage writes).
 
-/* ---------- Update check (GitHub-hosted update.json) ----------
- * Unpacked extensions cannot self-update; we only compare versions and show a
- * banner. Throttled to once per 24h via chrome.storage.local; a dismissed
- * version stays hidden until a newer one appears.
- */
-const UPDATE_CHECK_INTERVAL_MS = 24 * 60 * 60 * 1000;
-
-function showUpdateBanner(version, url, notes) {
-  const box = $('updateBanner');
-  if (!box) return;
-  $('updateBannerText').textContent = `发现新版本 v${version}（当前 v${chrome.runtime.getManifest().version}）`;
-  const notesEl = $('updateBannerNotes');
-  const text = String(notes || '').trim().slice(0, 120);
-  notesEl.textContent = text;
-  notesEl.hidden = !text;
-  const link = $('updateBannerLink');
-  if (/^https?:\/\//i.test(String(url || ''))) {
-    link.href = url;
-    link.hidden = false;
-  } else {
-    link.hidden = true;
-  }
-  box.dataset.version = version;
-  box.hidden = false;
-}
-
-$('updateBannerClose')?.addEventListener('click', async () => {
-  const box = $('updateBanner');
-  box.hidden = true;
-  const version = box.dataset.version;
-  if (version) {
-    try {
-      await chrome.storage.local.set({ dismissedUpdateVersion: version });
-    } catch {
-      /* ignore */
-    }
-  }
-});
-
-/* ---------- One-click update ----------
- * Unpacked extensions cannot reload their own code, but the File System
- * Access API lets the user grant write access to the install directory once;
- * we then overwrite files straight from GitHub (git-pull equivalent) and a
- * browser restart picks up the new code.
- */
-const GITHUB_REPO = 'CNLiuBei/115-media-organizer';
-const GITHUB_BRANCH = 'main';
-
-async function writeFilePath(rootHandle, path, data) {
-  const parts = String(path).split('/').filter(Boolean);
-  const name = parts.pop();
-  if (!name) return;
-  let dir = rootHandle;
-  for (const seg of parts) {
-    dir = await dir.getDirectoryHandle(seg, { create: true });
-  }
-  const fh = await dir.getFileHandle(name, { create: true });
-  const w = await fh.createWritable();
-  await w.write(data);
-  await w.close();
-}
-
-let updateRunning = false;
-
-async function oneClickUpdate(remoteVersion) {
-  if (updateRunning) return;
-  if (state.scanning || state.running) {
-    log('请等扫描/整理结束后再一键更新', 'warn');
-    return;
-  }
-  if (typeof window.showDirectoryPicker !== 'function') {
-    log('当前浏览器不支持目录授权，请手动下载替换', 'error');
-    return;
-  }
-
-  let rootHandle;
-  try {
-    rootHandle = await window.showDirectoryPicker({ mode: 'readwrite' });
-  } catch {
-    return; // user cancelled the picker
-  }
-
-  // Validate the picked dir is actually this extension's install dir
-  try {
-    const mf = await rootHandle.getFileHandle('manifest.json');
-    const local = JSON.parse(await (await mf.getFile()).text());
-    if (local.name !== chrome.runtime.getManifest().name) {
-      log(`所选目录属于「${local.name}」，不是本扩展的安装目录，已中止`, 'error');
-      return;
-    }
-  } catch {
-    log('所选目录中没有 manifest.json，不是扩展安装目录，已中止', 'error');
-    return;
-  }
-
-  updateRunning = true;
-  const btn = $('updateBannerInstall');
-  if (btn) btn.disabled = true;
-  try {
-    setStatus('正在获取文件列表…');
-    const treeRes = await fetch(
-      `https://api.github.com/repos/${GITHUB_REPO}/git/trees/${GITHUB_BRANCH}?recursive=1`,
-      { cache: 'no-store' },
-    );
-    if (!treeRes.ok) throw new Error(`GitHub API HTTP ${treeRes.status}`);
-    const tree = await treeRes.json();
-    const files = (tree.tree || [])
-      .filter((t) => t.type === 'blob' && !t.path.startsWith('.github/'))
-      .map((t) => t.path);
-    if (!files.length) throw new Error('仓库文件列表为空');
-
-    const localVersion = chrome.runtime.getManifest().version;
-    setProgress({ reset: true, text: `一键更新 v${localVersion} → v${remoteVersion}` });
-    let done = 0;
-    for (const path of files) {
-      const res = await fetch(
-        `https://raw.githubusercontent.com/${GITHUB_REPO}/${GITHUB_BRANCH}/${encodeURI(path)}`,
-        { cache: 'no-store' },
-      );
-      if (!res.ok) throw new Error(`${path}: HTTP ${res.status}`);
-      await writeFilePath(rootHandle, path, await res.arrayBuffer());
-      done += 1;
-      setProgress({
-        text: `写入 ${path}`,
-        pct: Math.round((done / files.length) * 100),
-      });
-    }
-    log(`一键更新完成：v${localVersion} → v${remoteVersion}，共写入 ${done} 个文件`, 'ok');
-    log('请重启浏览器使新版本生效（unpacked 扩展重启时从磁盘读取代码）', 'info');
-    setStatus(`已更新到 v${remoteVersion}，重启浏览器后生效`);
-    hideProgress(PROGRESS_HOLD_MS);
-    $('updateBanner').hidden = true;
-    try {
-      await chrome.storage.local.set({ dismissedUpdateVersion: remoteVersion });
-    } catch {
-      /* ignore */
-    }
-  } catch (err) {
-    hideProgress();
-    log(`一键更新失败：${err.message || err}`, 'error');
-    setStatus('一键更新失败');
-  } finally {
-    updateRunning = false;
-    if (btn) btn.disabled = false;
-  }
-}
-
-$('updateBannerInstall')?.addEventListener('click', () => {
-  const version = $('updateBanner')?.dataset?.version;
-  if (version) oneClickUpdate(version);
-});
-
-async function checkForUpdate({ force = false } = {}) {
-  const url = String(state.settings.updateCheckUrl || '').trim();
-  if (!/^https?:\/\//i.test(url)) return { status: 'disabled' };
-  try {
-    const store = await chrome.storage.local.get(['lastUpdateCheckAt', 'dismissedUpdateVersion']);
-    if (!force && Date.now() - (store.lastUpdateCheckAt || 0) < UPDATE_CHECK_INTERVAL_MS) {
-      return { status: 'skipped' };
-    }
-    const ctrl = new AbortController();
-    const timer = setTimeout(() => ctrl.abort(), 8000);
-    const res = await fetch(url, { cache: 'no-store', signal: ctrl.signal });
-    clearTimeout(timer);
-    if (!res.ok) return { status: 'error', error: new Error(`HTTP ${res.status}`) };
-    const info = await res.json();
-    await chrome.storage.local.set({ lastUpdateCheckAt: Date.now() });
-    const remote = String(info?.version || '').trim();
-    if (!remote) return { status: 'error', error: new Error('返回的 JSON 缺少 version 字段') };
-    const local = chrome.runtime.getManifest().version;
-    if (cmpVersion(remote, local) > 0) {
-      // force（点击版本号）时忽略 dismissed 标记，用户主动要看
-      if (force || store.dismissedUpdateVersion !== remote) {
-        showUpdateBanner(remote, info.url, info.notes);
-      }
-      return { status: 'available', version: remote };
-    }
-    return { status: 'latest', version: remote };
-  } catch (err) {
-    // silent for background checks; force callers read the error from the result
-    return { status: 'error', error: err };
-  }
-}
-
-// 点击侧边栏版本号 → 立即检查更新（结果写入状态行与日志）
-const onVersionClick = async () => {
-  setStatus('正在检查更新…');
-  const r = await checkForUpdate({ force: true });
-  if (r.status === 'available') {
-    setStatus(`发现新版本 v${r.version}`);
-    log(`发现新版本 v${r.version}，可点提示条中的「下载」前往发布页`, 'info');
-  } else if (r.status === 'latest') {
-    setStatus(`已是最新版本 v${r.version}`);
-    log(`已是最新版本 v${r.version}`, 'ok');
-  } else if (r.status === 'disabled') {
-    setStatus('未配置版本检查地址');
-  } else if (r.status === 'error') {
-    setStatus('检查更新失败');
-    log(`检查更新失败：${r.error?.message || r.error || '未知错误'}`, 'error');
-  } else {
-    setStatus('准备就绪');
-  }
-};
-
-$('appVersion')?.addEventListener('click', onVersionClick);
-$('appVersion')?.addEventListener('keydown', (e) => {
-  if (e.key === 'Enter' || e.key === ' ') {
-    e.preventDefault();
-    onVersionClick();
-  }
+const { checkForUpdate } = createUpdater({
+  log,
+  setStatus,
+  setProgress,
+  hideProgress,
+  isBusy: () => !!(state.scanning || state.running),
+  getUpdateUrl: () => state.settings.updateCheckUrl,
+  holdMs: PROGRESS_HOLD_MS,
 });
 
 (async function init() {
