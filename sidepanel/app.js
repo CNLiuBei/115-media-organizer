@@ -21,6 +21,7 @@ import {
   TMDB_DETAIL_STORAGE_KEY,
 } from '../lib/metadata.js';
 import { summarizeFilter } from '../lib/filter.js';
+import { bareEpisodeNumber, confirmedEpisodeGuess, seasonFromTitleSuffix } from '../lib/parser.js';
 import { buildRenamePlan } from '../lib/rename.js';
 import { resolveOrganizeSettings } from '../lib/settings.js';
 import { resolveTargetRootCid, buildLayoutTreePreview } from '../lib/folderOptions.js';
@@ -851,8 +852,9 @@ function afterOrganizeSmartView() {
   } else if (needLeft) {
     setViewFilter('need', { force: true });
   } else {
-    // Nothing left → back to the neutral view (never park the panel on 已在位)
-    setViewFilter('all');
+    // Nothing left → back to the neutral view (never park the panel on 已在位).
+    // force: 已经在「全部」时也要重绘，否则列表停在整理前的样子，勾选框点了又弹回去
+    setViewFilter('all', { force: true });
   }
 }
 
@@ -939,6 +941,23 @@ function applyEnrichToParsed(parsed, hit, originalName = '') {
     calibrated: hit.title && hit.title !== localTitle,
   };
   if (parsed.season != null && parsed.episode != null) next.kind = 'tv';
+  // 04.mkv：TMDB 认定为剧集但文件名只有集号 → 数字即集数，否则整部剧都排成 E00 互相冲突。
+  // 庆余年 8.mp4：片名后面那个没敢当集号的数字，TMDB 认定是剧集后才算集号
+  if (next.kind === 'tv' && next.episode == null) {
+    const guessEp = bareEpisodeNumber(originalName) ?? confirmedEpisodeGuess(parsed, hit.title);
+    if (guessEp != null) {
+      next.episode = guessEp;
+      if (next.season == null) next.season = 1;
+    }
+  }
+  // 庆余年2.E01 对上的是「庆余年」：文件名和目录都没写第几季时，片名尾部的数字就是季号
+  if (next.kind === 'tv' && parsed.seasonAssumed && parsed.episodeGuess == null) {
+    const season = seasonFromTitleSuffix(localTitle, hit.title);
+    if (season != null) {
+      next.season = season;
+      next.seasonAssumed = false;
+    }
+  }
   if (next.kind === 'tv') {
     next.region = detectRegion({
       filename: originalName,
@@ -1646,7 +1665,26 @@ $('tbody').addEventListener('change', (e) => {
       if (kind === 'tv' && (row.parsed.season == null || row.parsed.season === '')) {
         row.parsed.season = 1;
       }
-      if (kind === 'tv' && !row.parsed.episode) row.parsed.episode = 1;
+      if (kind === 'tv' && !row.parsed.episode) {
+        const guessEp = row.parsed.episodeGuess ?? null;
+        row.parsed.episode = bareEpisodeNumber(row.originalName) ?? guessEp ?? 1;
+        // 庆余年 8.mp4：数字当了集号，片名就不再带它（校准过的片名不动）
+        if (guessEp != null && row.parsed.guessTitle && !row.parsed.metaSource) {
+          const before = row.parsed.title;
+          row.parsed.titleBeforeGuess = before;
+          row.parsed.title = row.parsed.guessTitle;
+          if (row.parsed.searchTitle === before) row.parsed.searchTitle = row.parsed.guessTitle;
+        }
+      }
+      if (kind !== 'tv' && row.parsed.titleBeforeGuess) {
+        // 改回电影/其他：把刚才拿去当集号的数字还给片名
+        if (row.parsed.searchTitle === row.parsed.title) {
+          row.parsed.searchTitle = row.parsed.titleBeforeGuess;
+        }
+        row.parsed.title = row.parsed.titleBeforeGuess;
+        delete row.parsed.titleBeforeGuess;
+        row.parsed.episode = null;
+      }
       if (kind !== 'tv') {
         row.parsed.region = null;
       } else if (!REGION_FOLDERS.includes(row.parsed.region)) {
@@ -2405,7 +2443,12 @@ async function scan() {
     if (!sameRoot) {
       log('目标目录不是扫描目录：不会自动判定“已在位”，请确认勾选后再执行', 'info');
     }
-    state.rows = buildPreviewRows(files, settings, { enrichMap: new Map(), sameRoot });
+    state.rows = buildPreviewRows(files, settings, {
+      enrichMap: new Map(),
+      sameRoot,
+      // 扫描目录自己的名字（剧名/季/电影库…）只当识别线索用
+      rootName: isDriveRootCid(cid) ? '' : (folderName || ''),
+    });
     renderTable();
     const alreadyN = state.rows.filter((r) => !r.companionOf && r.alreadyOrganized).length;
     if (alreadyN) {
