@@ -50,13 +50,14 @@ Chrome / Edge Manifest V3 浏览器扩展：在已登录的 [115 网盘](https:/
 | 目录结构 | **Emby 标准** / Emby (English) / 视频库（按地区） / 视频库（大陆→电视剧） / 无类型根目录 / 仅按片名 / 自定义；剧集支持 `{region}` |
 | 整理到 | 扫描目录下，或指定网盘目录（侧边栏浏览选择） |
 | 根路径前缀 | 可选，加在布局路径前，如 `媒体库` |
-| 路径/文件名模板 | `{title}` `{year}` `{season}` `{episode}` `{season:02d}` `{episode:02d}` `{ext}` `{region}` `{part}` `{date}` `{edition}` `{tmdbid}` `{tmdb}`（渲染为 `{tmdb-71712}`，无 ID 时为空）`{folder}`（渲染为 `良医 (2017) {tmdb-71712}`，年份/ID 缺省时省略） |
+| 路径/文件名模板 | `{movieCategory}`（动画电影/华语电影/外语电影/其他电影）`{title}` `{year}` `{season}` `{episode}` `{season:02d}` `{episode:02d}` `{ext}` `{region}` `{part}` `{date}` `{edition}` `{tmdbid}` `{tmdb}`（渲染为 `{tmdb-71712}`，无 ID 时为空）`{folder}`（渲染为 `良医 (2017) {tmdb-71712}`，年份/ID 缺省时省略） |
 | 版本信息地址 | 默认内置仓库 `update.json` 的 Raw 地址，侧边栏每天打开（或窗口重新可见）时对比一次版本，有新版显示提示条。提示条中「一键更新」= 授权本地扩展目录后直接把 GitHub 最新代码写入（等价 git pull），重启浏览器生效；「下载」= 前往 Releases 页。点击侧边栏版本号可立即检查。清空地址可关闭检查 |
 
 默认「Emby 标准」：
 
 - 剧集：`剧集/剧名 (年) {tmdb-id}/Season {season:02d}`（例：`良医 (2017) {tmdb-71712}`）
-- 电影：`电影/片名 (年) {tmdb-id}`
+- 电影：`动画电影/片名 (年) {tmdb-id}`、`华语电影/…`、`外语电影/…` 或 `其他电影/…`
+- 动画优先；其余按 TMDB 原始语言、产地和已有分类路径判断。中文译名、国语配音不作为华语片依据；信息不足进入其他电影。中文预设使用四类目录，英文/无类型根目录/自定义布局保留各自规则。
 - 再次扫描时会从目录名识别年份与 TMDB ID，避免重查错剧
 - `{region}`：`大陆剧` / `港台剧` / `日韩剧` / `欧美剧` / `动漫` / `其他剧集`（由文件名、已有路径、可选 TMDB 产地推断）
 
@@ -97,6 +98,7 @@ tools/            # 仅开发用：node 自测脚本
 纯原生 JS，无构建步骤。修改代码后在扩展管理页点击「重新加载」即可。
 
 ```bash
+node tools/movie-category-selftest.js # 电影四类归档回归
 node tools/parser-selftest.js      # 文件名解析回归
 node tools/folder-meta-selftest.js # 目录年/TMDB/已在位检测
 node tools/organize-selftest.js    # 整理/清理/接口层回归（假 api）

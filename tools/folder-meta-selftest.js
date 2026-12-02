@@ -735,7 +735,7 @@ check(
     emby,
   );
   const movie = buildRenamePlan(
-    { kind: 'movie', title: '流浪地球', year: '2019', tmdbId: '535167', ext: '.mkv' },
+    { kind: 'movie', originalLanguage: 'zh', title: '流浪地球', year: '2019', tmdbId: '535167', ext: '.mkv' },
     emby,
   );
   check(
@@ -746,7 +746,7 @@ check(
   );
   check(
     'emby movie tree',
-    movie.pathDisplay === '电影/流浪地球 (2019) {tmdb-535167}'
+    movie.pathDisplay === '华语电影/流浪地球 (2019) {tmdb-535167}'
       && movie.newName === '流浪地球 (2019).mkv',
     `${movie.pathDisplay} :: ${movie.newName}`,
   );

@@ -936,6 +936,7 @@ function applyEnrichToParsed(parsed, hit, originalName = '') {
     originalTitle: hit.originalTitle || parsed.originalTitle,
     originCountries: hit.originCountries || parsed.originCountries,
     originalLanguage: hit.originalLanguage || parsed.originalLanguage,
+    isAnimation: hit.isAnimation ?? parsed.isAnimation,
     isAnime: hit.isAnime || parsed.isAnime,
     posterUrl: hit.posterUrl || parsed.posterUrl,
     calibrated: hit.title && hit.title !== localTitle,
